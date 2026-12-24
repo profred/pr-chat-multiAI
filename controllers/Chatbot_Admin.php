@@ -9,6 +9,12 @@ defined('BASEPATH') or exit('No direct script access allowed');
  */
 class Chatbot_Admin extends AdminController
 {
+    /**
+     * Placeholder shown in place of a stored secret. Posted back unchanged, it
+     * means "keep the saved value".
+     */
+    private const MASKED_SECRET = '••••••••';
+
     public function __construct()
     {
         parent::__construct();
@@ -136,10 +142,26 @@ class Chatbot_Admin extends AdminController
         if ($this->input->post()) {
             $id = $this->input->post('id');
 
+            $provider = chatbot_normalize_provider($this->input->post('ai_provider'));
+
+            // The connection panel lives in this form, so the provider a
+            // chatbot answers with and the credentials that provider needs are
+            // written in the same submit - they cannot be saved apart and drift.
+            $this->saveProviderCredentials($provider);
+
+            // Diagnostic timing file. A hidden field carries the "off" value,
+            // so an unchecked box really does switch it off.
+            if ($this->input->post('chatbot_timing_log') !== null) {
+                update_option(
+                    \PerfexChat\Neuron\Observability\ChatbotTimeline::OPTION,
+                    $this->input->post('chatbot_timing_log') === '1' ? '1' : '0'
+                );
+            }
+
             $data = [
                 'name' => $this->input->post('name'),
                 'enabled' => $this->input->post('enabled') ? 1 : 0,
-                'ai_provider' => 'openai',
+                'ai_provider' => $provider,
                 'ai_model' => $this->input->post('ai_model'),
                 'system_prompt' => $this->input->post('system_prompt'),
                 'max_output_tokens' => (int) $this->input->post('max_output_tokens') ?: 500,
@@ -826,7 +848,11 @@ class Chatbot_Admin extends AdminController
             return;
         }
 
-        if (!function_exists('chatbot_resolve_openai_key') || trim(chatbot_resolve_openai_key()) === '') {
+        // Training only embeds; the chat provider is irrelevant here. When
+        // embeddings run on a self-hosted endpoint there is no key to check.
+        $embedding = chatbot_resolve_embedding_config();
+
+        if (!$embedding['custom'] && trim((string) $embedding['api_key']) === '') {
             prchat_training_send_json([
                 'success' => false,
                 'error'     => _l('chatbot_training_no_api_key'),
@@ -938,7 +964,14 @@ class Chatbot_Admin extends AdminController
                     $item->markAsTraining();
 
                     $doc = \PerfexChat\Neuron\Documents\ChatbotDocument::fromTrainingModel($item);
-                    $chunks = $this->chatbot_model->split_text_into_chunks($doc->content);
+                    // Sized for the configured embedding model, not for OpenAI:
+                    // a chunk longer than the model's window is truncated by
+                    // the server without any error, losing most of the text.
+                    $chunks = $this->chatbot_model->split_text_into_chunks(
+                        $doc->content,
+                        chatbot_embedding_chunk_chars(),
+                        chatbot_embedding_chunk_overlap()
+                    );
                     $chunkCount = count($chunks);
 
                     foreach ($chunks as $i => $chunk) {
@@ -950,7 +983,12 @@ class Chatbot_Admin extends AdminController
                             $chunkDoc->addMetadata('total_chunks', $chunkCount);
                         }
 
-                        $chunkDoc->embedding = $embeddings->embedText($chunk);
+                        // Stored knowledge, not a query: some models mark the two
+                        // differently and the provider applies the right prefix.
+                        // embedPassage() is ours, not part of the vendor interface.
+                        $chunkDoc->embedding = method_exists($embeddings, 'embedPassage')
+                            ? $embeddings->embedPassage($chunk)
+                            : $embeddings->embedText($chunk);
                         $vectorStore->addDocuments([$chunkDoc]);
                     }
 
@@ -1013,14 +1051,293 @@ class Chatbot_Admin extends AdminController
 
         if ($this->input->post()) {
             $newKey = $this->input->post('chatbot_openai_api_key');
-            if ($newKey && $newKey !== '••••••••') {
+            if ($newKey && $newKey !== self::MASKED_SECRET) {
                 update_option('chatbot_openai_api_key', $newKey);
+            }
+
+            // Embedding endpoint. An empty base URL means "use OpenAI", which
+            // is the rollback path, so it is saved even when blank.
+            update_option('chatbot_embedding_base_url', trim((string) $this->input->post('chatbot_embedding_base_url')));
+            update_option('chatbot_embedding_model', trim((string) $this->input->post('chatbot_embedding_model')));
+            update_option('chatbot_embedding_dimensions', trim((string) $this->input->post('chatbot_embedding_dimensions')));
+            update_option('chatbot_embedding_query_prefix', (string) $this->input->post('chatbot_embedding_query_prefix'));
+            update_option('chatbot_embedding_passage_prefix', (string) $this->input->post('chatbot_embedding_passage_prefix'));
+
+            $chunk = (int) $this->input->post('chatbot_embedding_chunk_chars');
+            update_option('chatbot_embedding_chunk_chars', $chunk > 0 ? $chunk : CHATBOT_DEFAULT_CHUNK_CHARS);
+
+            // Same masking rule as the OpenAI key: an untouched field must not
+            // wipe the stored secret, but an emptied one must clear it.
+            $embeddingKey = (string) $this->input->post('chatbot_embedding_api_key');
+            if ($embeddingKey !== self::MASKED_SECRET) {
+                update_option('chatbot_embedding_api_key', $embeddingKey);
             }
 
             set_alert('success', _l('chatbot_api_keys_saved'));
         }
 
         redirect(admin_url('chatbot#api-keys'));
+    }
+
+    /**
+     * Save the shared credentials of one chat provider, from the settings form.
+     *
+     * Keys are installation-wide, one set per provider: a second chatbot that
+     * picks the same provider needs no second key. Which provider a chatbot
+     * uses stays on its own row, written by save() in the same submit.
+     */
+    private function saveProviderCredentials(string $provider): void
+    {
+        // The connection fields are part of the settings form. If they are
+        // absent the post came from somewhere that does not carry them, and
+        // overwriting a stored key with an empty string would be destructive.
+        if ($this->input->post('provider_api_key') === null
+            && $this->input->post('provider_base_url') === null) {
+            return;
+        }
+
+        update_option('chatbot_provider_' . $provider . '_auth_header', trim((string) $this->input->post('provider_auth_header')));
+        update_option('chatbot_provider_' . $provider . '_auth_prefix', (string) $this->input->post('provider_auth_prefix'));
+        // Marks the prefix as deliberately chosen, so an empty one survives.
+        update_option('chatbot_provider_' . $provider . '_auth_prefix_set', '1');
+        update_option('chatbot_provider_' . $provider . '_base_url', trim((string) $this->input->post('provider_base_url')));
+
+        $key = trim((string) $this->input->post('provider_api_key'));
+
+        // An empty box means "leave the stored key alone", never "delete it".
+        // This form is submitted for unrelated edits, and a browser that
+        // autofills or blanks a password field must not cost the key.
+        if ($key !== '' && $key !== self::MASKED_SECRET) {
+            update_option('chatbot_provider_' . $provider . '_api_key', $key);
+        }
+    }
+
+    /**
+     * Ask the chat provider one trivial question and report what came back.
+     *
+     * Reads the values in the form, so a key or a changed auth header can be
+     * proven before saving - and before a visitor is the one who finds out.
+     */
+    public function test_provider(): void
+    {
+        $this->requireManagePermission();
+
+        header('Content-Type: application/json; charset=utf-8');
+
+        $provider = chatbot_normalize_provider((string) $this->input->post('provider'));
+        $config   = chatbot_provider_config($provider);
+        $model    = trim((string) $this->input->post('model'));
+        $baseUrl  = trim((string) $this->input->post('base_url'));
+        $key      = (string) $this->input->post('api_key');
+
+        if ($key === self::MASKED_SECRET) {
+            $key = $config['api_key'];
+        }
+
+        if (trim($key) === '') {
+            echo json_encode(['success' => false, 'message' => 'No API key entered.']);
+            return;
+        }
+
+        if ($config['needs_url'] && $baseUrl === '') {
+            echo json_encode(['success' => false, 'message' => 'A custom provider requires a Base URL.']);
+            return;
+        }
+
+        if ($model === '') {
+            echo json_encode(['success' => false, 'message' => 'No model selected.']);
+            return;
+        }
+
+        try {
+            $overrides = ['api_key' => $key];
+
+            if ($baseUrl !== '') {
+                $overrides['base_uri'] = $baseUrl;
+            }
+
+            $authHeader = trim((string) $this->input->post('auth_header'));
+
+            if ($authHeader !== '') {
+                $overrides['auth_header'] = $authHeader;
+                $overrides['auth_prefix'] = (string) $this->input->post('auth_prefix');
+            }
+
+            // Not a tight budget: a reasoning model spends tokens thinking
+            // before it writes anything, and would answer with an empty
+            // string that looks like a failure.
+            $instance = chatbot_make_chat_provider($provider, $model, ['max_tokens' => 256], $overrides);
+
+            $started = microtime(true);
+            $reply   = $instance->chat([
+                new \NeuronAI\Chat\Messages\UserMessage('Reply with one word: OK'),
+            ]);
+            $elapsed = round((microtime(true) - $started) * 1000);
+
+            $text = trim((string) $reply->getContent());
+
+            echo json_encode([
+                'success' => true,
+                'message' => $text === ''
+                    ? sprintf(
+                        'Connected: %s answered in %d ms, but with empty text. The credentials work; '
+                        . 'the model may have spent the whole budget on reasoning.',
+                        $model,
+                        $elapsed
+                    )
+                    : sprintf(
+                        'Connected: %s replied "%s" in %d ms.',
+                        $model,
+                        mb_substr($text, 0, 80),
+                        $elapsed
+                    ),
+            ]);
+        } catch (\Throwable $e) {
+            echo json_encode([
+                'success' => false,
+                'message' => $this->shortProviderError($e),
+            ]);
+        }
+    }
+
+    /**
+     * Guzzle puts the whole request and response in the message; keep the part
+     * that says what is wrong.
+     */
+    private function shortProviderError(\Throwable $e): string
+    {
+        $message = trim(preg_replace('/\s+/', ' ', $e->getMessage()));
+
+        // The pattern allows escaped quotes: an API complaining about a field
+        // name puts it in \"quotes\", and stopping at the first one cut the
+        // sentence off exactly where it became useful.
+        if (preg_match('/"message"\s*:\s*"((?:[^"\\\\]|\\\\.)*)"/', $message, $matches)) {
+            return stripcslashes($matches[1]);
+        }
+
+        return mb_strlen($message) > 300 ? mb_substr($message, 0, 300) . '...' : $message;
+    }
+
+    /**
+     * Handshake with the embeddings endpoint and report the vector width.
+     *
+     * Reads the values in the form so an endpoint can be checked before saving
+     * - and before a retrain, which is the expensive, irreversible part. The
+     * number of dimensions it reports is the one fact that proves which model
+     * actually answered.
+     */
+    public function test_embedding(): void
+    {
+        $this->requireManagePermission();
+
+        header('Content-Type: application/json; charset=utf-8');
+
+        $baseUrl = trim((string) $this->input->post('base_url'));
+
+        if ($baseUrl === '') {
+            echo json_encode([
+                'success' => false,
+                'message' => 'Base URL is empty, so embeddings still go to OpenAI. Enter the URL of your own server to test it.',
+            ]);
+            return;
+        }
+
+        $apiKey = (string) $this->input->post('api_key');
+
+        if ($apiKey === self::MASKED_SECRET) {
+            $apiKey = (string) get_option('chatbot_embedding_api_key');
+        }
+
+        $dimensions = trim((string) $this->input->post('dimensions'));
+
+        try {
+            $provider = chatbot_make_embeddings_provider([
+                'base_uri'       => $baseUrl,
+                'api_key'        => $apiKey,
+                'model'          => trim((string) $this->input->post('model')) ?: 'all-MiniLM-L6-v2',
+                'dimensions'     => $dimensions === '' ? null : (int) $dimensions,
+                'query_prefix'   => (string) $this->input->post('query_prefix'),
+                'passage_prefix' => (string) $this->input->post('passage_prefix'),
+            ]);
+
+            $started = microtime(true);
+            $vector  = $provider->embedText('Xin chào, đây là một câu kiểm tra.');
+            $elapsed = round((microtime(true) - $started) * 1000);
+
+            $width = count($vector);
+            $stored = $this->storedEmbeddingWidth();
+
+            $message = sprintf(
+                'Connected: %d-dimension vector in %d ms. Endpoint: %s',
+                $width,
+                $elapsed,
+                $provider->getEndpoint()
+            );
+
+            $warnings = [];
+
+            if ($stored > 0 && $stored !== $width) {
+                $warnings[] = sprintf(
+                    'The indexed vectors are %d dimensions. The next Train will clear them and re-embed everything.',
+                    $stored
+                );
+            }
+
+            // The window, not the width, is what silently destroys quality.
+            $chunk = chatbot_embedding_chunk_chars();
+            $limit = $this->suggestedChunkChars($width);
+
+            if ($limit > 0 && $chunk > $limit) {
+                $warnings[] = sprintf(
+                    'Chunk size is %d characters. A model of this class usually accepts about %d, '
+                    . 'and anything past that is truncated silently. Consider lowering it to %d.',
+                    $chunk,
+                    $limit,
+                    $limit
+                );
+            }
+
+            echo json_encode([
+                'success'    => true,
+                'dimensions' => $width,
+                'message'    => $message,
+                'warnings'   => $warnings,
+            ]);
+        } catch (\Throwable $e) {
+            echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Width of the vectors already on disk, or 0 when nothing is indexed.
+     */
+    private function storedEmbeddingWidth(): int
+    {
+        try {
+            $chatbot = $this->getOrCreateDefaultChatbot();
+            $store   = new \PerfexChat\Neuron\VectorStore\ChatbotVectorStore($chatbot);
+
+            return (int) $store->getStoredEmbeddingDimensions();
+        } catch (\Throwable $e) {
+            return 0;
+        }
+    }
+
+    /**
+     * A safe chunk size for a model of this width, or 0 when unknown.
+     *
+     * Width is a decent proxy for the context window among the models people
+     * actually put behind this setting: 384 is the MiniLM/E5-small class with
+     * a 256-512 token window, while 1024 and up (BGE-M3, Qwen3, OpenAI) take
+     * thousands of tokens and need no cap.
+     */
+    private function suggestedChunkChars(int $width): int
+    {
+        if ($width <= 0 || $width >= 768) {
+            return 0;
+        }
+
+        return 800;
     }
 
     /**
@@ -2090,5 +2407,298 @@ class Chatbot_Admin extends AdminController
         }
 
         echo json_encode(['success' => true]);
+    }
+
+    // =====================================================================
+    // MCP Servers (tab MCP)
+    // =====================================================================
+
+    /**
+     * Save the whole MCP server list (MCP tab).
+     *
+     * The form posts parallel arrays, one slot per row, so a row removed in
+     * the browser is simply absent here and the list is rewritten wholesale.
+     */
+    public function save_mcp(): void
+    {
+        $this->requireManagePermission();
+
+        if (!$this->input->post()) {
+            redirect(admin_url('prchat/Chatbot_Admin#mcp'));
+            return;
+        }
+
+        $existing = [];
+
+        foreach (chatbot_mcp_servers() as $server) {
+            $existing[$server['id']] = $server;
+        }
+
+        $ids      = (array) $this->input->post('mcp_id');
+        $titles   = (array) $this->input->post('mcp_title');
+        $descs    = (array) $this->input->post('mcp_description');
+        $urls     = (array) $this->input->post('mcp_url');
+        $sites    = (array) $this->input->post('mcp_sites');
+        $timeouts = (array) $this->input->post('mcp_timeout');
+        $enabled  = (array) $this->input->post('mcp_enabled');
+        $hKeys    = (array) $this->input->post('mcp_header_key');
+        $hValues  = (array) $this->input->post('mcp_header_value');
+
+        $servers = [];
+
+        foreach ($urls as $index => $url) {
+            $url = trim((string) $url);
+
+            if ($url === '') {
+                continue;
+            }
+
+            $id  = trim((string) ($ids[$index] ?? ''));
+            $old = $id !== '' && isset($existing[$id]) ? $existing[$id] : null;
+
+            $servers[] = chatbot_mcp_normalize_server([
+                'id'          => $id,
+                'title'       => $titles[$index] ?? '',
+                'description' => $descs[$index] ?? '',
+                'url'         => $url,
+                'sites'       => $sites[$index] ?? '',
+                'timeout'     => $timeouts[$index] ?? CHATBOT_MCP_DEFAULT_TIMEOUT,
+                // Unchecked checkboxes post nothing, so the row index carries
+                // the flag rather than the checkbox's own position.
+                'enabled'     => !empty($enabled[$index]),
+                'headers'     => $this->collectMcpHeaders(
+                    $hKeys[$index] ?? [],
+                    $hValues[$index] ?? [],
+                    $old
+                ),
+            ]);
+        }
+
+        chatbot_mcp_save_servers($servers);
+
+        set_alert('success', 'Đã lưu cấu hình MCP.');
+        redirect(admin_url('prchat/Chatbot_Admin#mcp'));
+    }
+
+    /**
+     * Build one server's header list, keeping secrets that came back masked.
+     *
+     * @param mixed                    $keys
+     * @param mixed                    $values
+     * @param array<string, mixed>|null $old
+     * @return array<int, array<string, string>>
+     */
+    private function collectMcpHeaders($keys, $values, ?array $old): array
+    {
+        $keys    = (array) $keys;
+        $values  = (array) $values;
+        $headers = [];
+
+        // Previous values by header name, so a masked field can be restored.
+        $previous = [];
+
+        foreach ((array) ($old['headers'] ?? []) as $header) {
+            if (isset($header['key'])) {
+                $previous[strtolower((string) $header['key'])] = (string) ($header['value'] ?? '');
+            }
+        }
+
+        foreach ($keys as $position => $key) {
+            $key = trim((string) $key);
+
+            if ($key === '') {
+                continue;
+            }
+
+            $value = trim((string) ($values[$position] ?? ''));
+
+            if ($value === self::MASKED_SECRET) {
+                $value = $previous[strtolower($key)] ?? '';
+            }
+
+            $headers[] = ['key' => $key, 'value' => $value];
+        }
+
+        return $headers;
+    }
+
+    /**
+     * Handshake with one MCP server and report what it offers.
+     *
+     * Reads the values in the form so a server can be checked before saving;
+     * a masked header value falls back to the stored secret.
+     */
+    public function test_mcp(): void
+    {
+        $this->requireManagePermission();
+
+        $url = trim((string) $this->input->post('url'));
+
+        header('Content-Type: application/json; charset=utf-8');
+
+        if ($url === '') {
+            echo json_encode(['success' => false, 'message' => 'Chưa nhập URL MCP.']);
+            return;
+        }
+
+        $id      = trim((string) $this->input->post('id'));
+        $old     = $id !== '' ? chatbot_mcp_server($id) : null;
+        $timeout = (int) $this->input->post('timeout');
+
+        $server = chatbot_mcp_normalize_server([
+            'id'      => $id,
+            'url'     => $url,
+            'timeout' => $timeout > 0 ? $timeout : CHATBOT_MCP_DEFAULT_TIMEOUT,
+            'enabled' => true,
+            'headers' => $this->collectMcpHeaders(
+                $this->input->post('header_key'),
+                $this->input->post('header_value'),
+                $old
+            ),
+        ]);
+
+        $result = $this->probeMcpServer($server);
+
+        echo json_encode($result);
+    }
+
+    /**
+     * Handshake với một MCP server, chặn mọi thứ lọt ra ngoài JSON.
+     *
+     * Guzzle trong application/vendor còn dùng dynamic property, PHP 8.2 coi đó
+     * là deprecated. Khi ENVIRONMENT = 'development' (display_errors bật), mỗi
+     * lần gọi HTTP in ra hàng chục KB cảnh báo NGAY TRƯỚC chuỗi JSON, khiến
+     * trình duyệt nhận "<!DOCTYPE..." rồi báo "Request failed (HTTP 200)" —
+     * status vẫn 200, chỉ là body không parse được. Nuốt phần đó ở đây và ghi
+     * vào log thay vì gửi về trình duyệt.
+     *
+     * @param array<string, mixed> $server
+     * @return array{success: bool, message: string, tools?: string[]}
+     */
+    private function probeMcpServer(array $server): array
+    {
+        ob_start();
+
+        try {
+            $result = (new \PerfexChat\Neuron\MCP\HttpConnector($server))->test();
+        } catch (\Throwable $e) {
+            $result = ['success' => false, 'message' => $e->getMessage()];
+        }
+
+        $stray = ob_get_clean();
+
+        if (trim((string) $stray) !== '') {
+            log_message('error', sprintf(
+                'prchat MCP: %d byte dư thừa bị chặn trước JSON (xem cảnh báo PHP): %s',
+                strlen($stray),
+                substr(preg_replace('/\s+/', ' ', strip_tags($stray)), 0, 300)
+            ));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Walk the whole MCP path for a given site and report each step.
+     *
+     * Answers the question "why did the chatbot not use my MCP data?" without
+     * guessing: it shows which servers the site rules selected and the tools
+     * actually resolved from each one.
+     */
+    public function mcp_diagnostics(): void
+    {
+        $this->requireManagePermission();
+
+        header('Content-Type: application/json; charset=utf-8');
+
+        $site  = chatbot_mcp_normalize_site((string) $this->input->post('site'));
+        $steps = [];
+
+        $steps[] = [
+            'label'  => 'Site id của request',
+            'ok'     => $site !== null,
+            'detail' => $site !== null
+                ? $site . ' — widget phải nhúng với ?site=' . $site
+                : 'Trống. Các server không giới hạn site vẫn được dùng.',
+        ];
+
+        $all     = chatbot_mcp_servers();
+        $matched = chatbot_mcp_servers_for_site($site);
+        $names   = [];
+
+        foreach ($matched as $server) {
+            $names[] = $server['title'] !== '' ? $server['title'] : $server['url'];
+        }
+
+        $steps[] = [
+            'label'  => 'Server khớp với site này',
+            'ok'     => $matched !== [],
+            'detail' => $matched === []
+                ? sprintf(
+                    'Không server nào khớp (%d server đã cấu hình). Kiểm tra ô "Bật server này".',
+                    count($all)
+                )
+                : implode(', ', $names),
+        ];
+
+        // A header saved with an empty value is indistinguishable from no
+        // header at all once it reaches the server, and that is the most
+        // common cause of a 401/403 here. Report the names and whether each
+        // carries a value - never the value itself.
+        foreach ($matched as $server) {
+            $title   = $server['title'] !== '' ? $server['title'] : $server['url'];
+            $headers = (array) ($server['headers'] ?? []);
+            $report  = [];
+            $empty   = 0;
+
+            foreach ($headers as $header) {
+                $key   = trim((string) ($header['key'] ?? ''));
+                $value = (string) ($header['value'] ?? '');
+
+                if ($key === '') {
+                    continue;
+                }
+
+                if (trim($value) === '') {
+                    $empty++;
+                    $report[] = $key . ': TRỐNG';
+                } else {
+                    $report[] = $key . ': có giá trị (' . strlen($value) . ' ký tự)';
+                }
+            }
+
+            $steps[] = [
+                'label'  => 'Header của "' . $title . '"',
+                'ok'     => $report !== [] && $empty === 0,
+                'detail' => $report === []
+                    ? 'Chưa có header nào. Server yêu cầu xác thực sẽ trả 401/403.'
+                    : implode(' · ', $report)
+                        . ($empty > 0 ? ' — nhập lại giá trị rồi Save.' : ''),
+            ];
+        }
+
+        $toolCount = 0;
+
+        foreach ($matched as $server) {
+            $result = $this->probeMcpServer($server);
+
+            $toolNames = $result['tools'] ?? [];
+            $toolCount += count($toolNames);
+
+            $steps[] = [
+                'label'  => 'Tools từ "' . ($server['title'] !== '' ? $server['title'] : $server['url']) . '"',
+                'ok'     => !empty($result['success']) && $toolNames !== [],
+                'detail' => empty($result['success'])
+                    ? $result['message']
+                    : ($toolNames === []
+                        ? 'Kết nối được nhưng server không khai báo tool nào.'
+                        : implode(', ', $toolNames)),
+            ];
+        }
+
+        echo json_encode([
+            'ready' => $toolCount > 0,
+            'steps' => $steps,
+        ]);
     }
 }

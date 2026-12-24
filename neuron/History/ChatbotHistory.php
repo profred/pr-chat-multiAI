@@ -133,12 +133,37 @@ class ChatbotHistory extends AbstractChatHistory
 
         return ChatbotMessage::create([
             'conversation_id' => $this->conversation->id,
-            'role' => $attributes['role'],
+            'role' => $this->normalizeRole($attributes['role'] ?? null),
             'content' => $content,
             'type' => $type,
             'metadata' => $persistMetadata,
             'usage' => $attributes['usage'] ?? null,
         ]);
+    }
+
+    /**
+     * Map a library role onto a value the role column accepts.
+     *
+     * Gemini answers with role "model" (NeuronAI has MessageRole::MODEL for
+     * it). The column is enum('user','assistant','tool','tool_result',
+     * 'system'), and this server runs without STRICT_TRANS_TABLES, so MySQL
+     * stored an empty string instead of refusing the write. load() then
+     * dropped those rows - every Gemini reply silently left the history, and
+     * the model kept answering an old question. OpenAI and Anthropic send
+     * "assistant", which is why only Gemini showed the fault.
+     */
+    private function normalizeRole($role): string
+    {
+        $role = is_string($role) ? strtolower(trim($role)) : '';
+
+        return match ($role) {
+            'user', 'assistant', 'tool', 'tool_result', 'system' => $role,
+            // "model" is Gemini's word for the assistant turn; "developer" is
+            // OpenAI's newer word for a system turn.
+            'model'     => 'assistant',
+            'developer' => 'system',
+            default     => 'assistant',
+        };
     }
 
     /**

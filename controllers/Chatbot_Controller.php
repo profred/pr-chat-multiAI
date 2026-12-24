@@ -237,7 +237,10 @@ class Chatbot_Controller extends CI_Controller
 
         header('Access-Control-Allow-Origin: ' . $origin);
         header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, X-Requested-With');
+        // X-Site-Search carries the site id the embed tag declares. It must be
+        // listed here or the browser blocks every widget request, not just the
+        // MCP part.
+        header('Access-Control-Allow-Headers: Content-Type, X-Requested-With, X-Site-Search');
 
         if ($origin !== '*') {
             header('Vary: Origin');
@@ -268,9 +271,12 @@ class Chatbot_Controller extends CI_Controller
             return;
         }
 
-        if (empty(chatbot_resolve_openai_key())) {
+        // The gate follows the provider this chatbot is set to, not OpenAI:
+        // a bot answering through Claude or a self-hosted endpoint has no
+        // reason to need an OpenAI key.
+        if (!chatbot_provider_is_configured($chatbot)) {
             header('Content-Type: application/javascript; charset=utf-8');
-            echo '/* Chatbot widget disabled: no API key configured */';
+            echo '/* Chatbot widget disabled: ' . chatbot_provider_problem($chatbot) . ' */';
             return;
         }
 
@@ -318,7 +324,7 @@ class Chatbot_Controller extends CI_Controller
             return;
         }
 
-        if (empty(chatbot_resolve_openai_key())) {
+        if (!chatbot_provider_is_configured($chatbot)) {
             $this->sendJsonError(_l('chatbot_api_key_not_configured'), 503);
             return;
         }
@@ -591,7 +597,8 @@ class Chatbot_Controller extends CI_Controller
                 'suggested_qa' => true,
             ]);
         } catch (\Exception $e) {
-            log_message('error', 'Chatbot suggested answer error: ' . $e->getMessage());
+            log_message('error', 'Chatbot suggested answer error: ' . get_class($e) . ': '
+                . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
             $this->sendJson([
                 'success' => false,
                 'message' => _l('chatbot_error_processing'),
@@ -853,7 +860,14 @@ class Chatbot_Controller extends CI_Controller
             // Save user message BEFORE calling AI
             $conversation->addMessage('user', $input['message']);
 
-            $response = $agent->chat(new \NeuronAI\Chat\Messages\UserMessage($input['message']));
+            try {
+                $response = $agent->chat(new \NeuronAI\Chat\Messages\UserMessage($input['message']));
+            } finally {
+                // Ghi cả khi lượt chat ném exception: bước nào dở dang hiện
+                // "CHUA-XONG", chỉ thẳng chỗ hỏng.
+                $agent->timeline()->log('conv=' . $conversation->id . ' bot=' . $chatbot->id);
+            }
+
             $content = $response->getContent();
 
             // Reload conversation from DB -- AI tools may have changed status (e.g. escalate_to_human)
@@ -926,9 +940,17 @@ class Chatbot_Controller extends CI_Controller
                 $responseData['message_limit_reached'] = true;
             }
 
+            // Số đo trả về cho widget chỉ khi bật option -- mặc định tắt, vì
+            // đây là endpoint công khai và không cần cho khách biết hệ thống
+            // chậm ở đâu. Log phía server thì luôn ghi.
+            if (get_option('chatbot_timing_in_response') == '1') {
+                $responseData['timing'] = $agent->timeline()->toArray();
+            }
+
             $this->sendJson($responseData);
         } catch (\Exception $e) {
-            log_message('error', 'Chatbot error: ' . $e->getMessage());
+            log_message('error', 'Chatbot error: ' . get_class($e) . ': '
+                . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 
             $this->sendJson([
                 'success' => false,
@@ -1179,11 +1201,15 @@ class Chatbot_Controller extends CI_Controller
      */
     private function buildWidgetJavaScript(\PerfexChat\Neuron\Models\Chatbot $chatbot): string
     {
+        // The site id comes from the embed tag: ...chatwidget/KEY?site=shrm
+        $site = trim((string) $this->input->get('site', true));
+
         $config = [
             // Cùng host public với script nhúng (khaigiang.*), xem Chatbot::publicUrl().
             'api_url' => \PerfexChat\Neuron\Models\Chatbot::publicUrl('chatwidget/api'),
             'widget_key' => $chatbot->widget_key,
             'language' => (string) $this->input->get('lang', true),
+            'site' => $site,
         ];
 
         $configJson = json_encode($config, JSON_UNESCAPED_SLASHES);
@@ -1200,6 +1226,46 @@ class Chatbot_Controller extends CI_Controller
         return <<<JS
             // Chatbot Widget Configuration
             window.CHATBOT_CONFIG = {$configJson};
+
+            // Tag every call to this chatbot's API with the site id, so the
+            // server knows which MCP sources apply. Patching fetch here keeps
+            // the vendored widget bundle untouched, which matters because a
+            // module update would overwrite it. Calls to any other host, and
+            // requests that already carry the header, are left alone.
+            (function () {
+                var cfg = window.CHATBOT_CONFIG || {};
+                var site = cfg.site;
+
+                if (!site || typeof window.fetch !== "function" || window.__chatbotSitePatched) {
+                    return;
+                }
+
+                window.__chatbotSitePatched = true;
+
+                var apiUrl = String(cfg.api_url || "");
+                var nativeFetch = window.fetch.bind(window);
+
+                window.fetch = function (input, init) {
+                    try {
+                        var url = typeof input === "string" ? input : (input && input.url) || "";
+
+                        if (apiUrl && url.indexOf(apiUrl) === 0) {
+                            init = init || {};
+                            var headers = new Headers(init.headers || (typeof input === "object" && input.headers) || {});
+
+                            if (!headers.has("X-Site-Search")) {
+                                headers.set("X-Site-Search", site);
+                            }
+
+                            init.headers = headers;
+                        }
+                    } catch (e) {
+                        // A broken patch must never stop the chat from loading.
+                    }
+
+                    return nativeFetch(input, init);
+                };
+            })();
 
             {$widgetJs}
 
@@ -1459,6 +1525,8 @@ class Chatbot_Controller extends CI_Controller
             'ip' => $ip,
             'user_agent' => $this->input->user_agent(),
             'referer' => $this->input->server('HTTP_REFERER'),
+            // Which site embedded the widget, for picking MCP sources later.
+            'site' => chatbot_mcp_request_site(),
             'country' => $location['country'] ?? null,
             'country_code' => $location['country_code'] ?? null,
             'region' => $location['region'] ?? null,
