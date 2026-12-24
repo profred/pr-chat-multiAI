@@ -67,6 +67,11 @@
                                 </a>
                             </li>
                             <li role="presentation">
+                                <a href="#mcp" aria-controls="mcp" role="tab" data-toggle="tab">
+                                    <i class="fa fa-sitemap"></i> MCP
+                                </a>
+                            </li>
+                            <li role="presentation">
                                 <a href="#canned-responses" aria-controls="canned-responses" role="tab" data-toggle="tab">
                                     <i class="fa fa-bolt"></i> <?= _l('chatbot_canned_responses_tab') ?>
                                 </a>
@@ -182,37 +187,210 @@
 
                                                     <h5 class="tw-font-semibold tw-mb-3"><?= _l('chatbot_ai_configuration') ?></h5>
 
+                                                    <?php
+                                                    $providers       = chatbot_ai_providers();
+                                                    $currentProvider = chatbot_normalize_provider($chatbot->ai_provider ?? null);
+                                                    $currentModel    = (string) ($chatbot->ai_model ?? 'gpt-4o-mini');
+                                                    $currentConfig   = chatbot_provider_config($currentProvider);
+
+                                                    // Handed to the browser so one set of controls can serve every
+                                                    // provider. Rendering a set per provider meant selects sitting in a
+                                                    // hidden div at page load, which the admin theme's select plugin
+                                                    // never initialises - they came out as bare text boxes.
+                                                    $providerJs = [];
+
+                                                    foreach ($providers as $pid => $pmeta) {
+                                                        $pconfig = chatbot_provider_config($pid);
+
+                                                        $providerJs[$pid] = [
+                                                            'label'       => $pmeta['label'],
+                                                            'models'      => $pmeta['models'],
+                                                            'needsUrl'    => (bool) $pmeta['needs_url'],
+                                                            'baseUrl'     => (string) get_option('chatbot_provider_' . $pid . '_base_url'),
+                                                            'basePlaceholder' => $pmeta['base_uri'] ?: 'http://example.com/v1/',
+                                                            'authHeader'  => $pconfig['auth_header'],
+                                                            'authPrefix'  => $pconfig['auth_prefix'],
+                                                            'hasKey'      => trim((string) get_option('chatbot_provider_' . $pid . '_api_key')) !== '',
+                                                        ];
+                                                    }
+                                                    ?>
+
                                                     <div class="form-group">
-                                                        <label><?= _l('chatbot_model') ?>
-                                                            <i class="fa fa-question-circle text-muted" data-toggle="tooltip" data-placement="top"
-                                                                title="<?= htmlspecialchars(_l('chatbot_model_recommended') . ' gpt-4o-mini for cost-efficient chat; gpt-4o or gpt-4.1 for quality; gpt-5 family for latest.') ?>"></i>
-                                                        </label>
-                                                        <select name="ai_model" class="form-control">
-                                                            <optgroup label="GPT-4o (fast, flexible)">
-                                                                <option value="gpt-4o-mini" <?= ($chatbot->ai_model ?? 'gpt-4o-mini') === 'gpt-4o-mini' ? 'selected' : '' ?>>gpt-4o-mini (recommended, cost-efficient)</option>
-                                                                <option value="gpt-4o" <?= ($chatbot->ai_model ?? '') === 'gpt-4o' ? 'selected' : '' ?>>gpt-4o</option>
-                                                            </optgroup>
-                                                            <optgroup label="GPT-4.1 (smart non-reasoning)">
-                                                                <option value="gpt-4.1-nano" <?= ($chatbot->ai_model ?? '') === 'gpt-4.1-nano' ? 'selected' : '' ?>>gpt-4.1-nano</option>
-                                                                <option value="gpt-4.1-mini" <?= ($chatbot->ai_model ?? '') === 'gpt-4.1-mini' ? 'selected' : '' ?>>gpt-4.1-mini</option>
-                                                                <option value="gpt-4.1" <?= ($chatbot->ai_model ?? '') === 'gpt-4.1' ? 'selected' : '' ?>>gpt-4.1</option>
-                                                            </optgroup>
-                                                            <optgroup label="GPT-5 (latest)">
-                                                                <option value="gpt-5-nano" <?= ($chatbot->ai_model ?? '') === 'gpt-5-nano' ? 'selected' : '' ?>>gpt-5-nano</option>
-                                                                <option value="gpt-5-mini" <?= ($chatbot->ai_model ?? '') === 'gpt-5-mini' ? 'selected' : '' ?>>gpt-5-mini</option>
-                                                                <option value="gpt-5" <?= ($chatbot->ai_model ?? '') === 'gpt-5' ? 'selected' : '' ?>>gpt-5</option>
-                                                                <option value="gpt-5.1" <?= ($chatbot->ai_model ?? '') === 'gpt-5.1' ? 'selected' : '' ?>>gpt-5.1</option>
-                                                                <option value="gpt-5.2" <?= ($chatbot->ai_model ?? '') === 'gpt-5.2' ? 'selected' : '' ?>>gpt-5.2</option>
-                                                            </optgroup>
-                                                            <optgroup label="Other">
-                                                                <option value="gpt-4-turbo" <?= ($chatbot->ai_model ?? '') === 'gpt-4-turbo' ? 'selected' : '' ?>>gpt-4-turbo</option>
-                                                                <option value="gpt-3.5-turbo" <?= ($chatbot->ai_model ?? '') === 'gpt-3.5-turbo' ? 'selected' : '' ?>>gpt-3.5-turbo (legacy)</option>
-                                                            </optgroup>
+                                                        <label>AI provider</label>
+                                                        <select name="ai_provider" id="ai-provider-select" class="form-control">
+                                                            <?php foreach ($providers as $id => $meta): ?>
+                                                                <option value="<?= $id ?>" <?= $currentProvider === $id ? 'selected' : '' ?>>
+                                                                    <?= htmlspecialchars($meta['label']) ?>
+                                                                </option>
+                                                            <?php endforeach; ?>
                                                         </select>
                                                         <p class="help-block">
-                                                            <strong><?= _l('chatbot_model_recommended') ?></strong> gpt-4o-mini for cost-efficient chat; gpt-4o or gpt-4.1 for quality; gpt-5 family for latest. See <a href="https://platform.openai.com/docs/models" target="_blank" rel="noopener">OpenAI Models</a>.
+                                                            The model and connection fields below follow the provider you pick.
+                                                            The API key is shared by every chatbot; the model belongs to this chatbot.
                                                         </p>
                                                     </div>
+
+                                                    <?php
+                                                    // Rendered server-side for the saved provider, and rebuilt by JS only
+                                                    // when the provider changes: a broken script then costs the switching,
+                                                    // not the whole field.
+                                                    $currentModels = [];
+
+                                                    foreach ($providers[$currentProvider]['models'] as $group) {
+                                                        $currentModels = array_merge($currentModels, $group);
+                                                    }
+
+                                                    $currentTyped = $currentModels === []
+                                                        || ($currentModel !== '' && !in_array($currentModel, $currentModels, true));
+                                                    ?>
+                                                    <div class="form-group">
+                                                        <label>Model</label>
+                                                        <select id="ai-model-select" class="form-control tw-mb-2"
+                                                            style="<?= $currentModels === [] ? 'display:none;' : '' ?>">
+                                                            <?php foreach ($providers[$currentProvider]['models'] as $groupLabel => $groupModels): ?>
+                                                                <optgroup label="<?= htmlspecialchars($groupLabel) ?>">
+                                                                    <?php foreach ($groupModels as $m): ?>
+                                                                        <option value="<?= htmlspecialchars($m) ?>" <?= (!$currentTyped && $currentModel === $m) ? 'selected' : '' ?>>
+                                                                            <?= htmlspecialchars($m) ?>
+                                                                        </option>
+                                                                    <?php endforeach; ?>
+                                                                </optgroup>
+                                                            <?php endforeach; ?>
+                                                            <?php if ($currentModels !== []): ?>
+                                                                <option value="__other__" <?= $currentTyped ? 'selected' : '' ?>>Other (type it)…</option>
+                                                            <?php endif; ?>
+                                                        </select>
+                                                        <input type="text" id="ai-model-text" class="form-control"
+                                                            style="<?= $currentTyped ? '' : 'display:none;' ?>"
+                                                            value="<?= $currentTyped ? htmlspecialchars($currentModel) : '' ?>"
+                                                            placeholder="model name, exactly as the server reports it">
+                                                        <input type="hidden" name="ai_model" id="ai-model-value" value="<?= htmlspecialchars($currentModel) ?>">
+                                                        <p class="help-block" id="ai-model-help">
+                                                            <?= $currentModels === []
+                                                                ? 'The server names its own models, so type it here.'
+                                                                : 'Pick "Other (type it)" for a model the list does not have yet.' ?>
+                                                        </p>
+                                                    </div>
+
+                                                    <div class="tw-border tw-border-solid tw-rounded tw-p-3 tw-mb-3" style="border-color:#e2e8f0; background:#f8fafc;">
+                                                        <strong class="tw-block tw-mb-2">
+                                                            <i class="fa fa-key text-muted"></i>
+                                                            Connection to <span id="provider-label"><?= htmlspecialchars($currentConfig['label']) ?></span>
+                                                            <small class="text-muted">(shared installation-wide)</small>
+                                                        </strong>
+
+                                                        <?php
+                                                        // Values come from the server for the saved provider, and JS
+                                                        // rewrites them only when the provider changes. A broken script
+                                                        // then costs the switching, not the saved credentials: the form
+                                                        // still posts back what is already stored.
+                                                        $currentJs = $providerJs[$currentProvider];
+                                                        ?>
+                                                        <div class="row">
+                                                            <div class="col-md-6">
+                                                                <div class="form-group">
+                                                                    <label>Base URL <span id="provider-url-required" class="text-danger" style="<?= $providers[$currentProvider]['needs_url'] ? '' : 'display:none;' ?>">*</span></label>
+                                                                    <input type="text" name="provider_base_url" id="provider-base-url" class="form-control"
+                                                                        value="<?= htmlspecialchars($currentJs['baseUrl']) ?>"
+                                                                        placeholder="<?= htmlspecialchars($currentJs['basePlaceholder']) ?>">
+                                                                    <p class="help-block" id="provider-url-help"><?= $providers[$currentProvider]['needs_url']
+                                                                        ? 'Required for Custom. Must end with a slash.'
+                                                                        : 'Leave empty to use the default endpoint of this provider.' ?></p>
+                                                                </div>
+                                                            </div>
+                                                            <div class="col-md-6">
+                                                                <div class="form-group">
+                                                                    <label>API key</label>
+                                                                    <input type="password" name="provider_api_key" id="provider-api-key" class="form-control"
+                                                                        value="<?= $currentJs['hasKey'] ? '••••••••' : '' ?>"
+                                                                        data-has-key="<?= $currentJs['hasKey'] ? '1' : '0' ?>"
+                                                                        autocomplete="new-password"
+                                                                        onfocus="if(this.value==='••••••••'){this.value='';}"
+                                                                        onblur="if(!this.value && this.dataset.hasKey==='1'){this.value='••••••••';}">
+                                                                    <p class="help-block">
+                                                                        <?= $currentJs['hasKey']
+                                                                            ? 'A key is stored. Leave this box as it is to keep it; type a new one to replace it.'
+                                                                            : 'Leave empty if the server needs no auth.' ?>
+                                                                    </p>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+
+                                                        <div class="row">
+                                                            <div class="col-md-6">
+                                                                <div class="form-group">
+                                                                    <label>Header carrying the key</label>
+                                                                    <input type="text" name="provider_auth_header" id="provider-auth-header" class="form-control"
+                                                                        value="<?= htmlspecialchars($currentJs['authHeader']) ?>">
+                                                                </div>
+                                                            </div>
+                                                            <div class="col-md-6">
+                                                                <div class="form-group">
+                                                                    <label>Prefix before the key</label>
+                                                                    <input type="text" name="provider_auth_prefix" id="provider-auth-prefix" class="form-control" placeholder="(Empty)"
+                                                                        value="<?= htmlspecialchars($currentJs['authPrefix']) ?>">
+                                                                    <p class="help-block">Sent as: <code id="provider-auth-preview"></code></p>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+
+                                                        <div id="provider-test-result" class="tw-mb-2" style="display:none;"></div>
+
+                                                        <button type="button" class="btn btn-default btn-sm" id="provider-test-btn">
+                                                            <i class="fa fa-bolt"></i> Test connection
+                                                        </button>
+                                                        <span class="help-block tw-mt-2 tw-mb-0">
+                                                            Test calls the provider with what is in these fields, without saving.
+                                                            The provider, the model and these credentials are all saved together
+                                                            by the page's Save button.
+                                                        </span>
+                                                    </div>
+
+                                                    <?php $timingOn = \PerfexChat\Neuron\Observability\ChatbotTimeline::isEnabled(); ?>
+                                                    <div class="tw-border tw-border-solid tw-rounded tw-p-3 tw-mb-3" style="border-color:#e2e8f0; background:#f8fafc;">
+                                                        <strong class="tw-block tw-mb-2">
+                                                            <i class="fa fa-stopwatch text-muted"></i>
+                                                            Đo thời gian xử lý câu trả lời
+                                                            <span class="label <?= $timingOn ? 'label-warning' : 'label-default' ?> tw-ml-1">
+                                                                <?= $timingOn ? 'ĐANG BẬT' : 'Đang tắt' ?>
+                                                            </span>
+                                                        </strong>
+
+                                                        <p class="tw-mb-2">
+                                                            Khi chatbot trả lời chậm, công cụ này cho biết <strong>chậm ở khâu nào</strong>:
+                                                            tìm tài liệu trong kho tri thức, gọi MCP server, hay chờ AI sinh câu trả lời.
+                                                            Nếu chatbot đang chạy bình thường thì không cần bật.
+                                                        </p>
+
+                                                        <!-- Always posted, so clearing the box actually turns it off. -->
+                                                        <input type="hidden" name="chatbot_timing_log" value="0">
+                                                        <div class="checkbox checkbox-primary tw-mb-2">
+                                                            <input type="checkbox" id="chatbot-timing-log" name="chatbot_timing_log" value="1" <?= $timingOn ? 'checked' : '' ?>>
+                                                            <label for="chatbot-timing-log">
+                                                                Bật ghi số liệu thời gian vào file log
+                                                            </label>
+                                                        </div>
+
+                                                        <p class="help-block tw-mb-1">
+                                                            <strong>Ghi vào:</strong>
+                                                            <code>application/logs/prchat-timing-&lt;ngày&gt;.log</code>, mỗi tin nhắn của khách một dòng.
+                                                        </p>
+                                                        <p class="help-block tw-mb-1">
+                                                            <strong>Ghi gì:</strong> số mili-giây của từng bước, tên provider và model,
+                                                            số tài liệu tìm được, mã cuộc hội thoại.
+                                                            <strong>Không ghi</strong> nội dung tin nhắn, tên, email hay số điện thoại của khách.
+                                                        </p>
+                                                        <p class="help-block tw-mb-0 text-danger">
+                                                            <i class="fa fa-exclamation-triangle"></i>
+                                                            <strong>Nhớ tắt sau khi đo xong.</strong> File log không tự xoá và lớn dần
+                                                            theo từng tin nhắn, nên để bật lâu dài trên hệ thống thật sẽ tốn dung lượng đĩa.
+                                                        </p>
+                                                    </div>
+
+                                                    <script>
+                                                        window.PRCHAT_PROVIDERS = <?= json_encode($providerJs, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
+                                                        window.PRCHAT_CURRENT_MODEL = <?= json_encode($currentModel, JSON_UNESCAPED_UNICODE) ?>;
+                                                    </script>
 
                                                     <div class="form-group">
                                                         <label><?= _l('chatbot_system_prompt') ?>
@@ -1415,71 +1593,191 @@
                                 <div class="tw-border tw-border-solid tw-rounded" style="border-color:#e2e8f0;">
                                     <div class="tw-flex tw-items-center tw-gap-4 tw-px-4 tw-py-3" style="background:#f8fafc; border-bottom:1px solid #e2e8f0;">
                                         <div class="tw-flex tw-items-center tw-gap-2">
-                                            <div class="tw-w-7 tw-h-7 tw-rounded-full tw-flex tw-items-center tw-justify-center" style="background:#dbeafe; color:#2563eb; font-size:12px;"><i class="fa fa-key"></i></div>
-                                            <strong><?= _l('chatbot_openai_api_key') ?></strong>
-                                        </div>
-                                        <div class="tw-flex tw-items-center tw-gap-2">
-                                            <div class="tw-w-7 tw-h-7 tw-rounded-full tw-flex tw-items-center tw-justify-center" style="background:#e9d5ff; color:#7c3aed; font-size:12px;"><i class="fa fa-cog"></i></div>
-                                            <strong><?= _l('chatbot_embedding_model') ?></strong>
+                                            <div class="tw-w-7 tw-h-7 tw-rounded-full tw-flex tw-items-center tw-justify-center" style="background:#e9d5ff; color:#7c3aed; font-size:12px;"><i class="fa fa-cube"></i></div>
+                                            <strong>Embedding endpoint</strong>
                                         </div>
                                     </div>
                                     <div class="tw-p-4">
                                         <?php echo form_open(admin_url('prchat/Chatbot_Admin/save_api_keys')); ?>
+                                        <?php
+                                        $embeddingBaseUrl = (string) get_option('chatbot_embedding_base_url');
+                                        $embeddingKey     = (string) get_option('chatbot_embedding_api_key');
+                                        $embeddingCustom  = trim($embeddingBaseUrl) !== '';
+                                        $embeddingHost    = $embeddingCustom
+                                            ? (parse_url($embeddingBaseUrl, PHP_URL_HOST) ?: $embeddingBaseUrl)
+                                            : '';
+                                        $chunkChars       = (int) get_option('chatbot_embedding_chunk_chars');
+                                        $chunkChars       = $chunkChars > 0 ? $chunkChars : 6000;
+                                        ?>
+
+                                        <?php if ($embeddingCustom): ?>
+                                            <div class="alert alert-info tw-mb-3">
+                                                <i class="fa fa-server"></i>
+                                                Embeddings run on <strong><?= htmlspecialchars($embeddingHost) ?></strong>,
+                                                nothing is sent to OpenAI.
+                                            </div>
+                                        <?php else: ?>
+                                            <div class="alert alert-warning tw-mb-3">
+                                                <i class="fa fa-cloud"></i>
+                                                Embeddings use <strong>OpenAI</strong>, billed per embedded character.
+                                                Fill in the Base URL below to move them to your own server.
+                                            </div>
+                                        <?php endif; ?>
+
+                                        <p class="help-block tw-mb-3">
+                                            This tab configures <strong>embeddings</strong> only &mdash; the step that vectorises the knowledge base
+                                            and each visitor question. The answering model and its API key live in the
+                                            <strong>Settings &rarr; AI Configuration</strong> tab.
+                                            Works with AnythingLLM, LocalAI, Ollama and LM Studio.
+                                        </p>
+
                                         <div class="row">
                                             <div class="col-md-6">
-                                                <?php
-                                                $moduleKey = get_option('openai_api_key');
-                                                $chatbotKey = get_option('chatbot_openai_api_key');
-                                                $hasChatbotKey = !empty($chatbotKey);
-                                                $hasModuleKey = !empty($moduleKey);
-                                                ?>
-                                                <?php if ($hasChatbotKey): ?>
-                                                    <div class="alert alert-success tw-mb-3">
-                                                        <i class="fa fa-check-circle"></i>
-                                                        <?= _l('chatbot_using_own_key') ?>
-                                                    </div>
-                                                <?php elseif ($hasModuleKey): ?>
-                                                    <div class="alert alert-success tw-mb-3">
-                                                        <i class="fa fa-check-circle"></i>
-                                                        <?= _l('chatbot_using_module_key') ?>
-                                                    </div>
-                                                <?php else: ?>
-                                                    <div class="alert alert-danger tw-mb-3">
-                                                        <i class="fa fa-times-circle"></i>
-                                                        <?= _l('chatbot_no_api_key_message') ?>
-                                                    </div>
-                                                <?php endif; ?>
                                                 <div class="form-group">
-                                                    <label><?= _l('chatbot_openai_api_key') ?></label>
-                                                    <input type="password" name="chatbot_openai_api_key" class="form-control"
-                                                        value="<?= $chatbotKey ? '••••••••' : '' ?>" placeholder="sk-..."
-                                                        data-has-key="<?= $chatbotKey ? '1' : '0' ?>"
-                                                        onfocus="if(this.value==='••••••••'){this.value='';this.dataset.cleared='1'}"
-                                                        onblur="if(!this.value && this.dataset.hasKey==='1' && !this.dataset.cleared){this.value='••••••••'}">
+                                                    <label>Base URL</label>
+                                                    <input type="text" id="embedding-base-url" name="chatbot_embedding_base_url"
+                                                        class="form-control" value="<?= htmlspecialchars($embeddingBaseUrl) ?>"
+                                                        placeholder="http://example.com/api/v1/openai/">
                                                     <p class="help-block">
-                                                        <a href="https://platform.openai.com/api-keys" target="_blank"><?= _l('chatbot_get_api_key') ?></a>
-                                                        &middot; <?= _l('chatbot_api_key_help') ?>
-                                                        <?php if ($hasModuleKey && !$hasChatbotKey): ?>
-                                                            &middot; <?= _l('chatbot_module_key_fallback_note') ?>
-                                                        <?php endif; ?>
+                                                        Leave empty to use OpenAI. Must end with <code>/</code>. If Perfex runs
+                                                        in Docker, do not use <code>localhost</code> &mdash; use the host IP or
+                                                        <code>host.docker.internal</code>.
                                                     </p>
                                                 </div>
                                             </div>
-
                                             <div class="col-md-6">
                                                 <div class="form-group">
-                                                    <label><?= _l('chatbot_embedding_model') ?></label>
-                                                    <input type="text" class="form-control" disabled
-                                                        value="<?= get_option('chatbot_openai_embedding_model') ?: 'text-embedding-3-small' ?>">
-                                                    <p class="help-block"><?= _l('chatbot_embedding_model_help') ?></p>
+                                                    <label>Endpoint API key</label>
+                                                    <input type="password" id="embedding-api-key" name="chatbot_embedding_api_key"
+                                                        class="form-control" placeholder="leave empty if the server needs none"
+                                                        value="<?= $embeddingKey ? '••••••••' : '' ?>"
+                                                        data-has-key="<?= $embeddingKey ? '1' : '0' ?>"
+                                                        onfocus="if(this.value==='••••••••'){this.value='';this.dataset.cleared='1'}"
+                                                        onblur="if(!this.value && this.dataset.hasKey==='1' && !this.dataset.cleared){this.value='••••••••'}">
+                                                    <p class="help-block">AnythingLLM needs a key; LocalAI and Ollama do not.</p>
                                                 </div>
                                             </div>
                                         </div>
+
+                                        <div class="row">
+                                            <div class="col-md-6">
+                                                <div class="form-group">
+                                                    <label>Embedding model</label>
+                                                    <input type="text" id="embedding-model" name="chatbot_embedding_model"
+                                                        class="form-control"
+                                                        value="<?= htmlspecialchars((string) get_option('chatbot_embedding_model')) ?>"
+                                                        placeholder="<?= $embeddingCustom ? 'all-MiniLM-L6-v2' : (get_option('chatbot_openai_embedding_model') ?: 'text-embedding-3-small') ?>">
+                                                    <p class="help-block">
+                                                        Model name on the embedding server. Leave empty when using OpenAI.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div class="row">
+                                            <div class="col-md-4">
+                                                <div class="form-group">
+                                                    <label>Dimensions</label>
+                                                    <input type="number" id="embedding-dimensions" name="chatbot_embedding_dimensions"
+                                                        class="form-control" min="0" placeholder="để trống"
+                                                        value="<?= htmlspecialchars((string) get_option('chatbot_embedding_dimensions')) ?>">
+                                                    <p class="help-block">
+                                                        Leave empty for a self-hosted server. Only OpenAI understands this field.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <div class="form-group">
+                                                    <label>Chunk size (characters)</label>
+                                                    <input type="number" name="chatbot_embedding_chunk_chars" class="form-control"
+                                                        min="200" step="100" value="<?= $chunkChars ?>">
+                                                    <p class="help-block">
+                                                        Must fit the model's context window. OpenAI: 6000.
+                                                        all-MiniLM-L6-v2 (256 token): <strong>800</strong>.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <div class="form-group">
+                                                    <label>Prefix (E5 models only)</label>
+                                                    <input type="text" id="embedding-query-prefix" name="chatbot_embedding_query_prefix"
+                                                        class="form-control tw-mb-2" placeholder="query: "
+                                                        value="<?= htmlspecialchars((string) get_option('chatbot_embedding_query_prefix')) ?>">
+                                                    <input type="text" id="embedding-passage-prefix" name="chatbot_embedding_passage_prefix"
+                                                        class="form-control" placeholder="passage: "
+                                                        value="<?= htmlspecialchars((string) get_option('chatbot_embedding_passage_prefix')) ?>">
+                                                    <p class="help-block">
+                                                        Query / passage. Leave empty for MiniLM, BGE-M3 and OpenAI.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div id="embedding-test-result" class="tw-mb-3" style="display:none;"></div>
+
+                                        <button type="button" id="embedding-test-btn" class="btn btn-default tw-mr-2"
+                                            style="border-radius:6px;">
+                                            <i class="fa fa-bolt"></i> Test embedding
+                                        </button>
 
                                         <button type="submit" class="btn btn-primary" style="border-radius:6px; font-weight:600;">
                                             <i class="fa fa-save"></i> <?= _l('chatbot_save_api_keys') ?>
                                         </button>
                                         </form>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- MCP Tab -->
+                            <div role="tabpanel" class="tab-pane" id="mcp">
+                                <div class="tw-border tw-border-solid tw-rounded" style="border-color:#e2e8f0;">
+                                    <div class="tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-3" style="background:#f8fafc; border-bottom:1px solid #e2e8f0;">
+                                        <div class="tw-w-7 tw-h-7 tw-rounded-full tw-flex tw-items-center tw-justify-center" style="background:#dcfce7; color:#16a34a; font-size:12px;"><i class="fa fa-sitemap"></i></div>
+                                        <strong>MCP Servers</strong>
+                                    </div>
+                                    <div class="tw-p-4">
+                                        <div class="alert alert-info" style="border-radius:6px;">
+                                            <p style="margin:0 0 6px;">
+                                                Mỗi MCP server là một nguồn dữ liệu cho LLM của chatbot.
+                                                Dùng transport <strong>Streamable HTTP</strong> — nhập endpoint
+                                                <code>POST /mcp</code>, không phải <code>/mcp/sse</code>.
+                                            </p>
+                                        </div>
+
+                                        <?php echo form_open(admin_url('prchat/Chatbot_Admin/save_mcp'), ['id' => 'mcp-form']); ?>
+                                        <div id="mcp-server-list"></div>
+
+                                        <p id="mcp-empty" class="text-muted" style="display:none;">
+                                            Chưa có MCP server nào.
+                                        </p>
+
+                                        <button type="button" id="mcp-add-btn" class="btn btn-default tw-mb-3" style="border-radius:6px;">
+                                            <i class="fa fa-plus"></i> Thêm MCP server
+                                        </button>
+
+                                        <hr style="margin:12px 0;">
+
+                                        <button type="submit" class="btn btn-primary" style="border-radius:6px; font-weight:600;">
+                                            <i class="fa fa-save"></i> Lưu cấu hình MCP
+                                        </button>
+                                        </form>
+
+                                        <hr style="margin:16px 0;">
+
+                                        <h5 class="tw-font-semibold">Chẩn đoán</h5>
+                                        <p class="help-block" style="margin-top:0;">
+                                            Chạy lại toàn bộ đường đi của MCP cho một site và chỉ ra bước nào đứt.
+                                            Dùng cấu hình <strong>đã lưu</strong>, nên hãy bấm Lưu trước.
+                                        </p>
+                                        <div class="tw-flex tw-gap-2 tw-mb-3">
+                                            <input type="text" id="mcp-diag-site" class="form-control"
+                                                placeholder="Site id của thẻ nhúng, ví dụ shrm (bỏ trống = thẻ không khai báo site)"
+                                                style="flex:1;">
+                                            <button type="button" id="mcp-diag-btn" class="btn btn-default" style="border-radius:6px;">
+                                                <i class="fa fa-stethoscope"></i> Chẩn đoán
+                                            </button>
+                                        </div>
+                                        <div id="mcp-diag-result"></div>
                                     </div>
                                 </div>
                             </div>
@@ -2865,4 +3163,522 @@
             syncLauncherPopupField();
         }
     });
+</script>
+
+<?php
+/**
+ * MCP servers handed to the form. Header values are secrets, so a stored one
+ * becomes the same masked placeholder the server reads as "keep it".
+ */
+$mcpUiServers = [];
+foreach (chatbot_mcp_servers() as $mcpServer) {
+    foreach ($mcpServer['headers'] as $headerIndex => $mcpHeader) {
+        if ($mcpHeader['value'] !== '') {
+            $mcpServer['headers'][$headerIndex]['value'] = '••••••••';
+        }
+    }
+
+    $mcpServer['sites'] = implode(', ', $mcpServer['sites']);
+    $mcpUiServers[]     = $mcpServer;
+}
+?>
+<script>
+    (function () {
+        var SERVERS = <?= json_encode($mcpUiServers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+        var TEST_URL = '<?= admin_url('prchat/Chatbot_Admin/test_mcp') ?>';
+        var MASKED = '••••••••';
+
+        var $list = $('#mcp-server-list');
+
+        if (!$list.length) {
+            return;
+        }
+
+        // Row index, not array position: it ties every field of one server
+        // together across the parallel arrays the controller reads.
+        var nextIndex = 0;
+
+        function esc(value) {
+            return $('<div>').text(value == null ? '' : value).html();
+        }
+
+        function headerRow(index, header) {
+            return '<div class="mcp-header-row tw-flex tw-gap-2 tw-mb-2" style="max-width:720px;">'
+                + '<input type="text" class="form-control mcp-header-key"'
+                + ' name="mcp_header_key[' + index + '][]"'
+                + ' placeholder="X-API-Key" style="flex:0 0 220px;"'
+                + ' value="' + esc(header && header.key) + '">'
+                + '<input type="text" class="form-control mcp-header-value"'
+                + ' name="mcp_header_value[' + index + '][]"'
+                + ' placeholder="giá trị" style="flex:1 1 auto;"'
+                + ' value="' + esc(header && header.value) + '">'
+                + '<button type="button" class="btn btn-default mcp-header-remove" title="Xoá header"'
+                + ' style="flex:0 0 auto;">'
+                + '<i class="fa fa-times"></i></button>'
+                + '</div>';
+        }
+
+        function serverRow(server) {
+            var index = nextIndex++;
+            server = server || {};
+
+            var headers = (server.headers && server.headers.length)
+                ? server.headers
+                : [{key: 'X-API-Key', value: ''}];
+
+            var html = '<div class="mcp-server panel panel-default" data-index="' + index + '"'
+                + ' style="border-radius:6px;">'
+                + '<div class="panel-body">'
+                + '<input type="hidden" name="mcp_id[' + index + ']" value="' + esc(server.id) + '">'
+                + '<input type="hidden" class="mcp-enabled-flag" name="mcp_enabled[' + index + ']"'
+                + ' value="' + (server.enabled === false ? '0' : '1') + '">'
+
+                + '<div class="tw-flex tw-items-center tw-justify-between tw-mb-3">'
+                + '<div class="checkbox checkbox-primary" style="margin:0;">'
+                + '<input type="checkbox" class="mcp-enabled" id="mcp-enabled-' + index + '"'
+                + (server.enabled === false ? '' : ' checked') + '>'
+                + '<label for="mcp-enabled-' + index + '">Bật server này</label>'
+                + '</div>'
+                + '<button type="button" class="btn btn-link mcp-remove" style="color:#e74c3c;">'
+                + '<i class="fa fa-trash"></i> Xoá</button>'
+                + '</div>'
+
+                + '<div class="row">'
+                + '<div class="col-md-4"><div class="form-group">'
+                + '<label>Title</label>'
+                + '<input type="text" class="form-control" name="mcp_title[' + index + ']"'
+                + ' placeholder="DMI Knowledge" value="' + esc(server.title) + '">'
+                + '</div></div>'
+                + '<div class="col-md-8"><div class="form-group">'
+                + '<label>Description</label>'
+                + '<input type="text" class="form-control" name="mcp_description[' + index + ']"'
+                + ' placeholder="Mô tả ngắn nguồn dữ liệu" value="' + esc(server.description) + '">'
+                + '</div></div>'
+                + '</div>'
+
+                + '<div class="row">'
+                + '<div class="col-md-9"><div class="form-group">'
+                + '<label>URL MCP <small class="text-muted">(endpoint Streamable HTTP)</small></label>'
+                + '<input type="text" class="form-control mcp-url" name="mcp_url[' + index + ']"'
+                + ' placeholder="https://your-host/mcp" value="' + esc(server.url) + '">'
+                + '</div></div>'
+                + '<div class="col-md-3"><div class="form-group">'
+                + '<label>Timeout <small class="text-muted">(giây)</small></label>'
+                + '<input type="number" class="form-control mcp-timeout" min="1" max="120"'
+                + ' name="mcp_timeout[' + index + ']" value="' + (server.timeout || 10) + '">'
+                + '</div></div>'
+                + '</div>'
+
+                + '<div class="form-group">'
+                + '<label>Headers</label>'
+                + '<div class="mcp-headers">';
+
+            headers.forEach(function (header) {
+                html += headerRow(index, header);
+            });
+
+            html += '</div>'
+                + '<button type="button" class="btn btn-default btn-sm mcp-header-add">'
+                + '<i class="fa fa-plus"></i> Thêm header</button>'
+                + '</div>'
+
+                + '<div class="mcp-test-result tw-mb-2" style="display:none;"></div>'
+                + '<button type="button" class="btn btn-default mcp-test" style="border-radius:6px;">'
+                + '<i class="fa fa-bolt"></i> Test server</button>'
+                + '</div></div>';
+
+            return html;
+        }
+
+        function refreshEmpty() {
+            $('#mcp-empty').toggle($list.children('.mcp-server').length === 0);
+        }
+
+        SERVERS.forEach(function (server) {
+            $list.append(serverRow(server));
+        });
+        refreshEmpty();
+
+        $('#mcp-add-btn').on('click', function () {
+            $list.append(serverRow({enabled: true, timeout: 10}));
+            refreshEmpty();
+        });
+
+        $list.on('click', '.mcp-remove', function () {
+            $(this).closest('.mcp-server').remove();
+            refreshEmpty();
+        });
+
+        // An unchecked checkbox posts nothing, so a hidden field carries the
+        // flag and keeps the row's index aligned with the other arrays.
+        $list.on('change', '.mcp-enabled', function () {
+            $(this).closest('.mcp-server').find('.mcp-enabled-flag')
+                .val($(this).is(':checked') ? '1' : '0');
+        });
+
+        $list.on('click', '.mcp-header-add', function () {
+            var $server = $(this).closest('.mcp-server');
+            $server.find('.mcp-headers').append(headerRow($server.data('index'), null));
+        });
+
+        $list.on('click', '.mcp-header-remove', function () {
+            var $rows = $(this).closest('.mcp-headers');
+
+            if ($rows.children('.mcp-header-row').length > 1) {
+                $(this).closest('.mcp-header-row').remove();
+            } else {
+                $rows.find('input').val('');
+            }
+        });
+
+        $list.on('click', '.mcp-test', function () {
+            var $btn    = $(this);
+            var $server = $btn.closest('.mcp-server');
+            var $result = $server.find('.mcp-test-result');
+
+            var payload = {
+                id:      $server.find('input[name^="mcp_id"]').val(),
+                url:     $server.find('.mcp-url').val(),
+                timeout: $server.find('.mcp-timeout').val(),
+                header_key:   [],
+                header_value: []
+            };
+
+            $server.find('.mcp-header-row').each(function () {
+                var key = $.trim($(this).find('.mcp-header-key').val());
+
+                if (key !== '') {
+                    payload.header_key.push(key);
+                    payload.header_value.push($(this).find('.mcp-header-value').val());
+                }
+            });
+
+            $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Testing...');
+            $result.hide();
+
+            $.post(TEST_URL, payload).done(function (response) {
+                if (typeof response === 'string') {
+                    try {
+                        response = JSON.parse(response);
+                    } catch (e) {
+                        response = {success: false, message: response};
+                    }
+                }
+
+                var text = esc(response.message || '');
+
+                if (response.success && response.tools && response.tools.length) {
+                    text += '<br><small>Tools: ' + esc(response.tools.join(', ')) + '</small>';
+                }
+
+                $result
+                    .attr('class', 'alert mcp-test-result tw-mb-2 '
+                        + (response.success ? 'alert-success' : 'alert-danger'))
+                    .html('<i class="fa fa-' + (response.success ? 'check' : 'times') + '-circle"></i> ' + text)
+                    .show();
+            }).fail(function (xhr) {
+                $result
+                    .attr('class', 'alert alert-danger mcp-test-result tw-mb-2')
+                    .html('<i class="fa fa-times-circle"></i> Request failed (HTTP ' + xhr.status + ').')
+                    .show();
+            }).always(function () {
+                $btn.prop('disabled', false).html('<i class="fa fa-bolt"></i> Test server');
+            });
+        });
+
+        // Masked placeholders clear on focus so a new secret can be typed,
+        // and come back untouched if nothing was, so leaving the field alone
+        // never wipes the stored value.
+        $list.on('focus', '.mcp-header-value', function () {
+            if ($(this).val() === MASKED) {
+                $(this).data('was-masked', true).val('');
+            }
+        });
+
+        $list.on('blur', '.mcp-header-value', function () {
+            if ($(this).data('was-masked') && $.trim($(this).val()) === '') {
+                $(this).val(MASKED);
+            }
+
+            $(this).removeData('was-masked');
+        });
+
+        $('#mcp-diag-btn').on('click', function () {
+            var $btn = $(this);
+            var $out = $('#mcp-diag-result');
+
+            $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Đang chạy...');
+            $out.html('');
+
+            $.post('<?= admin_url('prchat/Chatbot_Admin/mcp_diagnostics') ?>', {
+                site: $('#mcp-diag-site').val()
+            }).done(function (response) {
+                if (typeof response === 'string') {
+                    try {
+                        response = JSON.parse(response);
+                    } catch (e) {
+                        $out.html('<div class="alert alert-danger">' + esc(response) + '</div>');
+                        return;
+                    }
+                }
+
+                var html = '<ul class="list-group">';
+
+                (response.steps || []).forEach(function (step) {
+                    html += '<li class="list-group-item">'
+                        + '<i class="fa fa-' + (step.ok ? 'check' : 'times') + '-circle" style="color:'
+                        + (step.ok ? '#16a34a' : '#e74c3c') + ';"></i> '
+                        + '<strong>' + esc(step.label) + '</strong><br>'
+                        + '<small class="text-muted">' + esc(step.detail) + '</small>'
+                        + '</li>';
+                });
+
+                html += '</ul>';
+
+                html += '<div class="alert ' + (response.ready ? 'alert-success' : 'alert-warning') + '">'
+                    + (response.ready
+                        ? 'Sẵn sàng: chatbot sẽ gửi các tool trên cho LLM khi có visitor từ site này.'
+                        : 'Chưa chạy được. Sửa bước có dấu X ở trên.')
+                    + '</div>';
+
+                $out.html(html);
+            }).fail(function (xhr) {
+                $out.html('<div class="alert alert-danger">Request failed (HTTP ' + xhr.status + ').</div>');
+            }).always(function () {
+                $btn.prop('disabled', false).html('<i class="fa fa-stethoscope"></i> Chẩn đoán');
+            });
+        });
+    })();
+</script>
+
+<script>
+    // Chat provider panel. One set of controls serves every provider: the
+    // model list and the connection fields are rebuilt from PRCHAT_PROVIDERS
+    // when the source changes. The credentials post with the chatbot form, so
+    // the provider, the model and the key it needs can never drift apart;
+    // testing still has its own endpoint, because it saves nothing.
+    (function () {
+        var TEST_URL  = '<?= admin_url('prchat/Chatbot_Admin/test_provider') ?>';
+        var MASKED    = '••••••••';
+        var PROVIDERS = window.PRCHAT_PROVIDERS || {};
+
+        var $provider   = $('#ai-provider-select');
+        var $modelSel   = $('#ai-model-select');
+        var $modelText  = $('#ai-model-text');
+        var $modelValue = $('#ai-model-value');
+        var $baseUrl    = $('#provider-base-url');
+        var $apiKey     = $('#provider-api-key');
+        var $header     = $('#provider-auth-header');
+        var $prefix     = $('#provider-auth-prefix');
+        var $result     = $('#provider-test-result');
+
+        if ($provider.length === 0) {
+            return;
+        }
+
+        function esc(value) {
+            return $('<div>').text(value == null ? '' : String(value)).html();
+        }
+
+        function meta() {
+            return PROVIDERS[$provider.val()] || {models: {}, needsUrl: false};
+        }
+
+        function knownModels(info) {
+            var all = [];
+            $.each(info.models || {}, function (group, list) {
+                all = all.concat(list);
+            });
+            return all;
+        }
+
+        // Rebuild the option list in place: the select stays in the DOM and
+        // visible the whole time, so the theme's select plugin keeps working.
+        function fillModels(selected) {
+            var info  = meta();
+            var all   = knownModels(info);
+            var html  = '';
+            // Boolean, not a truthy string: jQuery's toggle() treats a string
+            // argument as an animation easing rather than a show/hide flag.
+            var typed = all.length === 0 || (!!selected && all.indexOf(selected) === -1);
+
+            $.each(info.models || {}, function (group, list) {
+                html += '<optgroup label="' + esc(group) + '">';
+                list.forEach(function (model) {
+                    html += '<option value="' + esc(model) + '"'
+                        + (!typed && model === selected ? ' selected' : '') + '>'
+                        + esc(model) + '</option>';
+                });
+                html += '</optgroup>';
+            });
+
+            if (all.length) {
+                html += '<option value="__other__"' + (typed ? ' selected' : '') + '>Other (type it)…</option>';
+                $modelSel.html(html).show();
+            } else {
+                // A custom endpoint names its own models; nothing to list.
+                $modelSel.hide().html('');
+            }
+
+            $modelText.toggle(typed).val(typed ? (selected || '') : '');
+            $('#ai-model-help').text(all.length
+                ? 'Pick "Other (type it)" for a model the list does not have yet.'
+                : 'The server names its own models, so type it here.');
+
+            syncModel();
+        }
+
+        function syncModel() {
+            var usingText = $modelSel.is(':hidden') || $modelSel.val() === '__other__';
+
+            $modelText.toggle(usingText);
+            $modelValue.val(usingText ? $.trim($modelText.val()) : $modelSel.val());
+        }
+
+        function fillConnection() {
+            var info = meta();
+
+            $baseUrl.val(info.baseUrl || '').attr('placeholder', info.basePlaceholder || '');
+            $('#provider-url-required').toggle(!!info.needsUrl);
+            $('#provider-url-help').text(info.needsUrl
+                ? 'Required for Custom. Must end with a slash.'
+                : 'Leave empty to use the default endpoint of this provider.');
+
+            $header.val(info.authHeader || '');
+            $prefix.val(info.authPrefix || '');
+
+            $apiKey.val(info.hasKey ? MASKED : '');
+            $apiKey[0].dataset.hasKey = info.hasKey ? '1' : '0';
+            delete $apiKey[0].dataset.cleared;
+
+            $('#provider-label').text(info.label || '');
+            $result.hide();
+            updatePreview();
+        }
+
+        function updatePreview() {
+            $('#provider-auth-preview').text(($header.val() || '(not sent)') + ': ' + ($prefix.val() || '') + '<key>');
+        }
+
+        function payload() {
+            return {
+                provider:    $provider.val(),
+                model:       $modelValue.val(),
+                base_url:    $baseUrl.val(),
+                api_key:     $apiKey.val(),
+                auth_header: $header.val(),
+                auth_prefix: $prefix.val()
+            };
+        }
+
+        function report(ok, text) {
+            $result
+                .attr('class', 'alert tw-mb-2 ' + (ok ? 'alert-success' : 'alert-danger'))
+                .html('<i class="fa fa-' + (ok ? 'check' : 'times') + '-circle"></i> ' + esc(text))
+                .show();
+        }
+
+        function parse(response) {
+            if (typeof response === 'string') {
+                try {
+                    return JSON.parse(response);
+                } catch (e) {
+                    return {success: false, message: response};
+                }
+            }
+            return response;
+        }
+
+        $provider.on('change', function () {
+            fillConnection();
+            fillModels('');
+        });
+
+        $modelSel.on('change', syncModel);
+        $modelText.on('keyup change', syncModel);
+        $header.add($prefix).on('keyup change', updatePreview);
+
+        $('#provider-test-btn').on('click', function () {
+            var $btn = $(this);
+
+            $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Calling...');
+            $result.hide();
+
+            $.post(TEST_URL, payload()).done(function (response) {
+                response = parse(response);
+                report(response.success, response.message || '');
+            }).fail(function (xhr) {
+                report(false, xhr.status === 200
+                    ? 'Perfex returned something that is not JSON: ' + (xhr.responseText || '').substring(0, 300)
+                    : 'Request to Perfex failed (HTTP ' + xhr.status + ').');
+            }).always(function () {
+                $btn.prop('disabled', false).html('<i class="fa fa-bolt"></i> Test connection');
+            });
+        });
+
+        // Not fillConnection(): the fields already hold what is stored, and
+        // rewriting them from PROVIDERS at load would put an empty value in
+        // front of the Save button if that map were ever short an entry.
+        updatePreview();
+        fillModels(window.PRCHAT_CURRENT_MODEL || '');
+    })();
+    // Embedding endpoint test: reads the form, so an endpoint can be proven
+    // before saving and before a retrain, which is the irreversible part.
+    (function () {
+        var TEST_URL = '<?= admin_url('prchat/Chatbot_Admin/test_embedding') ?>';
+
+        function esc(value) {
+            return $('<div>').text(value == null ? '' : String(value)).html();
+        }
+
+        $('#embedding-test-btn').on('click', function () {
+            var $btn    = $(this);
+            var $result = $('#embedding-test-result');
+
+            $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Testing...');
+            $result.hide();
+
+            $.post(TEST_URL, {
+                base_url:       $('#embedding-base-url').val(),
+                api_key:        $('#embedding-api-key').val(),
+                model:          $('[name="chatbot_embedding_model"]').val(),
+                dimensions:     $('#embedding-dimensions').val(),
+                query_prefix:   $('#embedding-query-prefix').val(),
+                passage_prefix: $('#embedding-passage-prefix').val()
+            }).done(function (response) {
+                if (typeof response === 'string') {
+                    try {
+                        response = JSON.parse(response);
+                    } catch (e) {
+                        response = {success: false, message: response};
+                    }
+                }
+
+                var html = '<i class="fa fa-' + (response.success ? 'check' : 'times') + '-circle"></i> '
+                    + esc(response.message || '');
+
+                (response.warnings || []).forEach(function (warning) {
+                    html += '<br><i class="fa fa-exclamation-triangle"></i> <small>' + esc(warning) + '</small>';
+                });
+
+                $result
+                    .attr('class', 'alert tw-mb-3 ' + (response.success ? 'alert-success' : 'alert-danger'))
+                    .html(html)
+                    .show();
+            }).fail(function (xhr) {
+                // A 200 that lands here is a response that is not JSON - show
+                // it, because the status code alone explains nothing.
+                var detail = xhr.status === 200
+                    ? 'the server returned something that is not JSON: ' + esc((xhr.responseText || '').substring(0, 300))
+                    : 'HTTP ' + xhr.status + ' ' + esc(xhr.statusText || '');
+
+                $result
+                    .attr('class', 'alert alert-danger tw-mb-3')
+                    .html('<i class="fa fa-times-circle"></i> Gọi tới Perfex thất bại (' + detail + ').')
+                    .show();
+            }).always(function () {
+                $btn.prop('disabled', false).html('<i class="fa fa-bolt"></i> Test embedding');
+            });
+        });
+    })();
 </script>

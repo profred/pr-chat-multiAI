@@ -82,12 +82,29 @@ if (!$CI->db->table_exists(TABLE_CHATMESSAGES)) {
 // Bảng có thể đã tồn tại từ bản cài đặt cũ hơn (trước khi reactions/edited_at
 // được thêm vào schema ở trên) — CREATE TABLE IF NOT EXISTS sẽ bỏ qua nó, nên
 // phải tự ALTER bổ sung cột còn thiếu mỗi lần kích hoạt module. An toàn chạy
-// lại nhiều lần (IF NOT EXISTS), không đụng dữ liệu sẵn có.
-$CI->db->query("
-    ALTER TABLE `" . TABLE_CHATMESSAGES . "`
-        ADD COLUMN IF NOT EXISTS `reactions` TEXT NULL DEFAULT NULL AFTER `message`,
-        ADD COLUMN IF NOT EXISTS `edited_at` DATETIME NULL DEFAULT NULL AFTER `viewed_at`
-");
+// lại nhiều lần, không đụng dữ liệu sẵn có.
+//
+// Lưu ý: MySQL 8 KHÔNG hỗ trợ "ADD COLUMN IF NOT EXISTS" (chỉ MariaDB có),
+// nên phải kiểm tra cột bằng field_exists() trước khi ALTER.
+if (!function_exists('prchat_add_column_if_missing')) {
+  function prchat_add_column_if_missing($table, $column, $definition)
+  {
+    $CI = &get_instance();
+
+    if (!$CI->db->table_exists($table)) {
+      return;
+    }
+
+    if ($CI->db->field_exists($column, $table)) {
+      return;
+    }
+
+    $CI->db->query("ALTER TABLE `" . $table . "` ADD COLUMN `" . $column . "` " . $definition);
+  }
+}
+
+prchat_add_column_if_missing(TABLE_CHATMESSAGES, 'reactions', 'TEXT NULL DEFAULT NULL AFTER `message`');
+prchat_add_column_if_missing(TABLE_CHATMESSAGES, 'edited_at', 'DATETIME NULL DEFAULT NULL AFTER `viewed_at`');
 
 if (!$CI->db->table_exists(TABLE_CHATSETTINGS)) {
   $CI->db->query("
@@ -146,11 +163,8 @@ if (!$CI->db->table_exists(TABLE_CHATGROUPMESSAGES)) {
 }
 
 // Xem chú thích ở TABLE_CHATMESSAGES phía trên — cùng lý do.
-$CI->db->query("
-    ALTER TABLE `" . TABLE_CHATGROUPMESSAGES . "`
-        ADD COLUMN IF NOT EXISTS `reactions` TEXT NULL DEFAULT NULL AFTER `message`,
-        ADD COLUMN IF NOT EXISTS `edited_at` DATETIME NULL DEFAULT NULL AFTER `time_sent`
-");
+prchat_add_column_if_missing(TABLE_CHATGROUPMESSAGES, 'reactions', 'TEXT NULL DEFAULT NULL AFTER `message`');
+prchat_add_column_if_missing(TABLE_CHATGROUPMESSAGES, 'edited_at', 'DATETIME NULL DEFAULT NULL AFTER `time_sent`');
 
 if (!$CI->db->table_exists(TABLE_CHATGROUPSHAREDFILES)) {
   $CI->db->query("
@@ -182,11 +196,8 @@ if (!$CI->db->table_exists(TABLE_CHATCLIENTMESSAGES)) {
 }
 
 // Xem chú thích ở TABLE_CHATMESSAGES phía trên — cùng lý do.
-$CI->db->query("
-    ALTER TABLE `" . TABLE_CHATCLIENTMESSAGES . "`
-        ADD COLUMN IF NOT EXISTS `reactions` TEXT NULL DEFAULT NULL AFTER `message`,
-        ADD COLUMN IF NOT EXISTS `edited_at` DATETIME NULL DEFAULT NULL AFTER `viewed_at`
-");
+prchat_add_column_if_missing(TABLE_CHATCLIENTMESSAGES, 'reactions', 'TEXT NULL DEFAULT NULL AFTER `message`');
+prchat_add_column_if_missing(TABLE_CHATCLIENTMESSAGES, 'edited_at', 'DATETIME NULL DEFAULT NULL AFTER `viewed_at`');
 
 // ===========================================
 // New Chatbot System (tables + options + seed data)

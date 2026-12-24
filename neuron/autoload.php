@@ -31,6 +31,18 @@ if (file_exists($aiConfig)) {
     require_once $aiConfig;
 }
 
+$mcpConfig = __DIR__ . '/config/mcp_config.php';
+if (file_exists($mcpConfig)) {
+    require_once $mcpConfig;
+}
+
+// Chat provider registry. Loaded after ai_config: it calls
+// chatbot_resolve_openai_key() for the OpenAI fallback.
+$providerConfig = __DIR__ . '/config/provider_config.php';
+if (file_exists($providerConfig)) {
+    require_once $providerConfig;
+}
+
 // Also require the NeuronAI vendor autoloader
 $vendorAutoload = __DIR__ . '/../vendor/autoload.php';
 if (file_exists($vendorAutoload)) {

@@ -328,7 +328,15 @@ class Chatbot
         'vietnamese' => 'Vietnamese',
     ];
 
-    public function buildSystemPrompt(bool $escalationAvailable = true, ?string $visitorName = null, ?string $visitorLanguage = null): SystemPrompt
+    /**
+     * @param bool $hasKnowledgeTools Có MCP tool được gắn vào lượt này hay không.
+     *                                Nếu có, tool results là nguồn hợp lệ ngang
+     *                                với <EXTRA-CONTEXT>; không khai báo thì prompt
+     *                                tự mâu thuẫn (cấm dùng nguồn ngoài, nhưng lại
+     *                                đưa tool), và model sẽ trả lời bằng kiến thức
+     *                                chung.
+     */
+    public function buildSystemPrompt(bool $escalationAvailable = true, ?string $visitorName = null, ?string $visitorLanguage = null, bool $hasKnowledgeTools = false): SystemPrompt
     {
         $appearance = is_array($this->appearance) ? $this->appearance : (is_string($this->appearance) ? json_decode($this->appearance, true) : []);
         $widgetLang = $appearance['widget_language'] ?? 'english';
@@ -360,9 +368,16 @@ class Chatbot
 
         $steps = [
             'Understand what the visitor needs help with.',
-            'Search your knowledge base (<EXTRA-CONTEXT>) for relevant information.',
-            'Respond naturally, using ONLY facts from <EXTRA-CONTEXT> or your background.',
         ];
+
+        if ($hasKnowledgeTools) {
+            $steps[] = 'Use your search tools to look the question up in the company\'s own data before answering. Do not answer a factual question without looking it up first.';
+        }
+
+        $steps[] = 'Search your knowledge base (<EXTRA-CONTEXT>) for relevant information.';
+        $steps[] = $hasKnowledgeTools
+            ? 'Respond naturally, using ONLY facts from <EXTRA-CONTEXT>, the results returned by your search tools, or your background.'
+            : 'Respond naturally, using ONLY facts from <EXTRA-CONTEXT> or your background.';
 
         $canEscalate = $this->escalation_enabled && $escalationAvailable;
 
@@ -370,7 +385,9 @@ class Chatbot
             "LANGUAGE: Respond in {$languageName} by default. If the visitor explicitly asks for a different language, switch immediately.",
             'If <EXTRA-CONTEXT> is written in a different language than the visitor, use those facts but always respond in the visitor\'s language.',
             'NEVER mention internal tools, function names, JSON, or technical implementation details.',
-            'You are a SPECIALIZED assistant. Only answer using information from <EXTRA-CONTEXT> or your background. Do NOT use general knowledge or invent features/services.',
+            $hasKnowledgeTools
+                ? 'You are a SPECIALIZED assistant. Only answer using information from <EXTRA-CONTEXT>, the results returned by your search tools, or your background. Do NOT use general knowledge or invent features/services.'
+                : 'You are a SPECIALIZED assistant. Only answer using information from <EXTRA-CONTEXT> or your background. Do NOT use general knowledge or invent features/services.',
             'If <EXTRA-CONTEXT> contains a matching FAQ or answer, use it as provided.',
             'For greetings, respond warmly and ask how you can help — do NOT list specific topics unless they appear in <EXTRA-CONTEXT>.',
             'When <EXTRA-CONTEXT> has no relevant answer, politely say you don\'t have information on that topic and suggest the visitor rephrase or ask something else. NEVER proactively offer or suggest connecting with a support agent. Add [FALLBACK] at the end.',

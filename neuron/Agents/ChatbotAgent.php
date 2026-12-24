@@ -9,6 +9,7 @@ use PerfexChat\Neuron\Embeddings\SecureOpenAIEmbeddings;
 use NeuronAI\RAG\RAG;
 use NeuronAI\RAG\VectorStore\VectorStoreInterface;
 use PerfexChat\Neuron\History\ChatbotHistory;
+use PerfexChat\Neuron\Observability\ChatbotTimeline;
 use PerfexChat\Neuron\Models\Chatbot;
 use PerfexChat\Neuron\Models\ChatbotConversation;
 use PerfexChat\Neuron\RAG\PreProcessor\RagQueryTranslationPreProcessor;
@@ -27,6 +28,7 @@ class ChatbotAgent extends RAG
     protected Chatbot $chatbot;
     protected ?ChatbotConversation $conversation;
     protected ?string $visitorLanguage;
+    protected ChatbotTimeline $timeline;
 
     /**
      * Create a new ChatbotAgent instance.
@@ -36,6 +38,19 @@ class ChatbotAgent extends RAG
         $this->chatbot = $chatbot;
         $this->conversation = $conversation;
         $this->visitorLanguage = $visitorLanguage;
+
+        // Đo thời gian từng bước. Đồng hồ chạy từ đây, nên total bao gồm cả
+        // phần dựng provider và nạp lịch sử, không chỉ riêng lúc gọi LLM.
+        $this->timeline = new ChatbotTimeline();
+        $this->observe($this->timeline);
+    }
+
+    /**
+     * Số đo của lượt chat này, để controller ghi log.
+     */
+    public function timeline(): ChatbotTimeline
+    {
+        return $this->timeline;
     }
 
     /**
@@ -43,21 +58,25 @@ class ChatbotAgent extends RAG
      */
     protected function provider(): AIProviderInterface
     {
-        $model = $this->chatbot->ai_model ?: 'gpt-4o-mini';
+        $model       = $this->chatbot->ai_model ?: 'gpt-4o-mini';
         $temperature = (float) ($this->chatbot->temperature ?: 0.7);
-        $maxTokens = (int) ($this->chatbot->max_output_tokens ?: 500);
-        $apiKey = \chatbot_resolve_openai_key();
+        $maxTokens   = (int) ($this->chatbot->max_output_tokens ?: 500);
 
-        if (empty($apiKey)) {
-            throw new \Exception('OpenAI API key not configured. Set it in Setup → Settings → OpenAI, or in the chatbot API Keys tab.');
+        $problem = \chatbot_provider_problem($this->chatbot);
+
+        if ($problem !== '') {
+            throw new \Exception($problem . ' Configure it in the chatbot Settings tab.');
         }
 
-        return new SecureOpenAI(
-            $apiKey,
+        $this->timeline->note('provider', (string) ($this->chatbot->ai_provider ?: 'openai'));
+        $this->timeline->note('model', $model);
+
+        return \chatbot_make_chat_provider(
+            $this->chatbot->ai_provider,
             $model,
             [
                 'temperature' => $temperature,
-                'max_tokens' => $maxTokens,
+                'max_tokens'  => $maxTokens,
             ]
         );
     }
@@ -67,16 +86,15 @@ class ChatbotAgent extends RAG
      */
     protected function embeddings(): EmbeddingsProviderInterface
     {
-        $apiKey = \chatbot_resolve_openai_key();
-        if (empty($apiKey)) {
+        $config = \chatbot_resolve_embedding_config();
+
+        // A self-hosted endpoint usually has no auth, so the key is only
+        // required when embeddings still go to OpenAI.
+        if (!$config['custom'] && trim((string) $config['api_key']) === '') {
             throw new \Exception('OpenAI API key not configured. Set it in Setup → Settings → OpenAI, or in the chatbot API Keys tab.');
         }
 
-        return new SecureOpenAIEmbeddings(
-            $apiKey,
-            get_option('chatbot_openai_embedding_model') ?: 'text-embedding-3-small',
-            1536
-        );
+        return \chatbot_make_embeddings_provider();
     }
 
     /**
@@ -98,25 +116,52 @@ class ChatbotAgent extends RAG
             $info = $this->conversation->getVisitorInfo();
             $visitorName = $info['name'] ?? null;
         }
-        return $this->chatbot->buildSystemPrompt($escalationAvailable, $visitorName, $this->visitorLanguage)->__toString();
+        // When MCP tools are attached, the prompt must name them as an authorised
+        // source - otherwise it tells the model to answer "only from
+        // <EXTRA-CONTEXT>" while handing it tools, and the contradiction is what
+        // lets it fall back on general knowledge.
+        $hasKnowledgeTools = $this->mcpTools() !== [];
+
+        return $this->chatbot->buildSystemPrompt(
+            $escalationAvailable,
+            $visitorName,
+            $this->visitorLanguage,
+            $hasKnowledgeTools
+        )->__toString();
     }
 
-    /**
-     * Kho riêng của bot + (nếu bật) PACE AI Hub, gộp chung vào <EXTRA-CONTEXT>.
-     *
-     * Hub dùng model embedding riêng nên không đi qua vectorStore() (nhận vector
-     * OpenAI); gọi bằng câu hỏi gốc — embedding của hub là đa ngôn ngữ.
-     */
     public function retrieveDocuments(Message $question): array
     {
-        $documents = parent::retrieveDocuments($question);
+        $documents = [];
 
-        if ($this->chatbot->isAiHubEnabled()) {
-            $documents = array_merge(
-                $documents,
-                (new AiHubRetriever())->search((string) $question->getContent())
+        try {
+            $store = $this->resolveVectorStore();
+
+            // Chưa train gì thì khỏi gọi embedding cho tốn một vòng mạng.
+            if (!($store instanceof ChatbotVectorStore) || $store->hasDocuments()) {
+                $documents = parent::retrieveDocuments($question);
+            }
+        } catch (\Throwable $e) {
+            log_message(
+                'error',
+                'prchat RAG retrieval skipped for chatbot ' . $this->chatbot->id . ': '
+                . get_class($e) . ': ' . $e->getMessage()
+                . ' @ ' . $e->getFile() . ':' . $e->getLine()
             );
         }
+
+        if ($this->chatbot->isAiHubEnabled()) {
+            // Hub nằm ngoài hệ event của vendor nên đo thủ công.
+            $documents = array_merge(
+                $documents,
+                $this->timeline->span(
+                    'aihub.search',
+                    fn (): array => (new AiHubRetriever())->search((string) $question->getContent())
+                )
+            );
+        }
+
+        $this->timeline->note('docs', count($documents));
 
         return $documents;
     }
@@ -159,18 +204,81 @@ class ChatbotAgent extends RAG
      */
     public function tools(): array
     {
+        $tools = [];
+
         if (
-            !$this->chatbot->escalation_enabled
-            || !$this->conversation
-            || !$this->conversation->shouldAIRespond()
-            || $this->conversation->hasUsedEscalation()
+            $this->chatbot->escalation_enabled
+            && $this->conversation
+            && $this->conversation->shouldAIRespond()
+            && !$this->conversation->hasUsedEscalation()
         ) {
-            return [];
+            $tools[] = new ChatbotEscalationTool($this->conversation);
         }
 
-        return [
-            new ChatbotEscalationTool($this->conversation),
-        ];
+        // MCP servers are matched to the site the widget declares, so a widget
+        // embedded on one site cannot reach another site's data source.
+        foreach ($this->mcpTools() as $tool) {
+            $tools[] = $tool;
+        }
+
+        return $tools;
+    }
+
+    /**
+     * MCP tools for this request, built once.
+     *
+     * Building them queries each MCP server over the network, and both
+     * instructions() and tools() need them, so the result is held for the
+     * lifetime of the agent instead of being fetched twice per message.
+     *
+     * @var array|null
+     */
+    private ?array $mcpToolsCache = null;
+
+    private function mcpTools(): array
+    {
+        if ($this->mcpToolsCache === null) {
+            // Mỗi MCP server là một vòng gọi mạng (initialize + tools/list),
+            // thường là bước chậm nhất sau LLM nên tách riêng số đo.
+            $this->mcpToolsCache = $this->timeline->span(
+                'mcp.tools',
+                fn (): array => function_exists('chatbot_mcp_tools')
+                    ? \chatbot_mcp_tools($this->mcpSite())
+                    : []
+            );
+
+            $this->timeline->note('mcp_tools', count($this->mcpToolsCache));
+        }
+
+        return $this->mcpToolsCache;
+    }
+
+    /**
+     * The site id this conversation belongs to, used to pick MCP servers.
+     *
+     * Reads the current request first: that is the live header, and it is also
+     * what a visitor who moved between sites is looking at now. The value
+     * stored on the conversation is the fallback, so a reply generated outside
+     * a widget request - a queued job, a staff-triggered retry - still resolves
+     * to the site the conversation started on.
+     */
+    private function mcpSite(): ?string
+    {
+        $site = \chatbot_mcp_request_site();
+
+        if ($site !== null) {
+            return $site;
+        }
+
+        if ($this->conversation) {
+            $info = $this->conversation->getVisitorInfo();
+
+            if (!empty($info['site'])) {
+                return \chatbot_mcp_normalize_site((string) $info['site']);
+            }
+        }
+
+        return null;
     }
 
     /**

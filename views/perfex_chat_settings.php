@@ -381,7 +381,7 @@ $turn_credential = get_option('chat_calls_turn_credential') ?: '';
                     <div class="col-md-6">
                         <div class="form-group">
                             <label for="chat_calls_cf_turn_token_id" class="control-label"><?php echo _l('chat_calls_turn_cf_token_id'); ?></label>
-                            <input type="text" id="chat_calls_cf_turn_token_id" name="settings[chat_calls_cf_turn_token_id]" class="form-control" value="<?php echo htmlspecialchars($cf_turn_token_id); ?>" placeholder="582a2b846e289dabf4136cc01c9ca4ef">
+                            <input type="text" id="chat_calls_cf_turn_token_id" name="settings[chat_calls_cf_turn_token_id]" class="form-control" value="<?php echo htmlspecialchars($cf_turn_token_id); ?>" placeholder="TOKEN KEY">
                         </div>
                     </div>
                     <div class="col-md-6">
